@@ -132,6 +132,9 @@ button{font-family:inherit;cursor:pointer}
 :focus{outline:4px solid #22d3ee;outline-offset:3px;box-shadow:0 0 0 6px rgba(34,211,238,.35),0 0 24px rgba(34,211,238,.8)}
 input:focus{background:#0b2a3a!important;border-color:#22d3ee!important;transform:scale(1.03)}
 button:focus{transform:scale(1.05)}
+.focused{outline:5px solid #22d3ee!important;outline-offset:3px;box-shadow:0 0 0 7px rgba(34,211,238,.4),0 0 28px rgba(34,211,238,.9)!important}
+input.focused{background:#0b2a3a!important;border-color:#22d3ee!important}
+button.focused{transform:scale(1.06)}
 .top{padding:16px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .logo{font-size:26px;font-weight:bold}
 .logo span{color:#22d3ee}
@@ -192,12 +195,13 @@ function showLogin(err){
   document.getElementById("app").innerHTML=
   '<div class="loginWrap"><div class="loginCard"><h1>مشغّل <span style="color:#22d3ee">IPTV</span></h1>'+
   '<p>قنوات مباشرة وأفلام ومسلسلات من اشتراكك، والاتصال بيتم عبر بروكسي عشان يشتغل حتى لو سيرفرك HTTP</p>'+
-  '<label>رابط السيرفر</label><input id="fServer" type="text" placeholder="http://example.com:8080" value="'+esc(saved.server||"")+'">'+
-  '<label>اسم المستخدم</label><input id="fUser" type="text" value="'+esc(saved.user||"")+'">'+
-  '<label>كلمة السر</label><input id="fPass" type="password" value="'+esc(saved.pass||"")+'">'+
-  '<button class="connect" id="btnConnect">اتصال ▶</button><div class="err">'+esc(err||"")+'</div></div></div>';
+  '<label>رابط السيرفر</label><input tabindex="0" id="fServer" type="text" placeholder="http://example.com:8080" value="'+esc(saved.server||"")+'">'+
+  '<label>اسم المستخدم</label><input tabindex="0" id="fUser" type="text" value="'+esc(saved.user||"")+'">'+
+  '<label>كلمة السر</label><input tabindex="0" id="fPass" type="password" value="'+esc(saved.pass||"")+'">'+
+  '<button tabindex="0" class="connect" id="btnConnect">اتصال ▶</button><div class="err">'+esc(err||"")+'</div></div></div>';
   document.getElementById("btnConnect").onclick=connect;
-  var f=document.getElementById("fServer");if(f)f.focus();
+  ["fServer","fUser","fPass"].forEach(function(id){var el=document.getElementById(id);if(el)el.onclick=function(){setFocus(el)}});
+  [0,100,300,700,1500].forEach(function(t){setTimeout(function(){var f=document.getElementById("fServer");if(f&&document.activeElement!==f&&!document.querySelector(".focused"))setFocus(f)},t)});
 }
 function connect(){
   S.server=document.getElementById("fServer").value.trim().replace(/\\/+$/,"");
@@ -382,46 +386,72 @@ function closePlayer(){
   if(hls){try{hls.destroy()}catch(e){}hls=null}
   var d=document.getElementById("playerBox");if(d)d.remove();
 }
-// Remote / keyboard navigation: arrows move focus, Back/Escape closes overlays
+// TV remote navigation: keyCode + e.key, capture phase, JS .focused class
+var FOCUSED=null;
+function setFocus(el){
+  if(!el)return;
+  var prev=document.querySelectorAll(".focused");
+  for(var i=0;i<prev.length;i++)prev[i].classList.remove("focused");
+  el.classList.add("focused");FOCUSED=el;
+  try{el.focus()}catch(e){}
+  try{el.scrollIntoView({block:"nearest"})}catch(e){}
+}
+function focusables(){
+  return Array.prototype.filter.call(document.querySelectorAll("button,input,[tabindex]"),function(el){return el.offsetParent!==null&&!el.disabled});
+}
+function keyName(e){
+  var c=e.keyCode||e.which||0;
+  if(c===37)return "ArrowLeft";if(c===38)return "ArrowUp";if(c===39)return "ArrowRight";if(c===40)return "ArrowDown";
+  if(c===13)return "Enter";if(c===27||c===461||c===10009||c===8)return "Back";
+  if(e.key==="Escape"||e.key==="BrowserBack"||e.key==="GoBack")return "Back";
+  return e.key||"";
+}
 document.addEventListener("keydown",function(e){
-  if(e.key==="Escape"||e.key==="BrowserBack"||e.key==="GoBack"){
+  var k=keyName(e);
+  if(k==="Back"){
     if(document.getElementById("playerBox")){closePlayer();e.preventDefault()}
     else{var p=document.querySelector(".panel");if(p){p.remove();e.preventDefault()}}
     return;
   }
   var loginIds=["fServer","fUser","fPass","btnConnect"];
-  var curId=(document.activeElement||{}).id;
-  var li=loginIds.indexOf(curId);
-  if(li>=0){
-    if(e.key==="ArrowDown"||e.key==="ArrowUp"){
-      var n=li+(e.key==="ArrowDown"?1:-1);
-      if(n>=0&&n<loginIds.length){document.getElementById(loginIds[n]).focus();e.preventDefault()}
-      return;
+  var cur=FOCUSED||document.activeElement;
+  var li=loginIds.indexOf(cur&&cur.id);
+  if(li>=0&&document.getElementById("fServer")){
+    if(k==="ArrowDown"||k==="ArrowUp"){
+      var n=li+(k==="ArrowDown"?1:-1);
+      if(n>=0&&n<loginIds.length)setFocus(document.getElementById(loginIds[n]));
+      e.preventDefault();return;
     }
-    if(e.key==="Enter"&&curId!=="btnConnect"){
-      document.getElementById(loginIds[li+1]).focus();e.preventDefault();return;
-    }
+    if(k==="Enter"&&cur.id!=="btnConnect"){setFocus(document.getElementById(loginIds[li+1]));e.preventDefault();return}
+    if(k==="Enter"&&cur.id==="btnConnect"){connect();e.preventDefault();return}
   }
-  if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].indexOf(e.key)<0)return;
-  var tag=(document.activeElement||{}).tagName;
-  if(tag==="INPUT")return;
-  var els=Array.prototype.filter.call(document.querySelectorAll("button,input"),function(el){return el.offsetParent!==null});
-  var cur=document.activeElement,ci=els.indexOf(cur);
-  if(ci<0){if(els[0])els[0].focus();return}
+  if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].indexOf(k)<0){
+    if(k==="Enter"&&cur&&cur.tagName==="BUTTON"){cur.click();e.preventDefault()}
+    return;
+  }
+  e.preventDefault();
+  var els=focusables();
+  if(!els.length)return;
+  if(!cur||els.indexOf(cur)<0){setFocus(els[0]);return}
   var r=cur.getBoundingClientRect(),best=null,bestScore=1e18;
   els.forEach(function(el){
     if(el===cur)return;
     var b=el.getBoundingClientRect(),dx=b.left-r.left,dy=b.top-r.top;
-    if(e.key==="ArrowRight"&&dx<=4)return;
-    if(e.key==="ArrowLeft"&&dx>=-4)return;
-    if(e.key==="ArrowDown"&&dy<=4)return;
-    if(e.key==="ArrowUp"&&dy>=-4)return;
-    var score=Math.abs(dx)+Math.abs(dy)*2;
-    if(e.key==="ArrowUp"||e.key==="ArrowDown")score=Math.abs(dy)+Math.abs(dx)*2;
+    if(k==="ArrowRight"&&dx<=4)return;
+    if(k==="ArrowLeft"&&dx>=-4)return;
+    if(k==="ArrowDown"&&dy<=4)return;
+    if(k==="ArrowUp"&&dy>=-4)return;
+    var score=(k==="ArrowUp"||k==="ArrowDown")?Math.abs(dy)+Math.abs(dx)*2:Math.abs(dx)+Math.abs(dy)*2;
     if(score<bestScore){bestScore=score;best=el}
   });
-  if(best){best.focus();best.scrollIntoView({block:"nearest"});e.preventDefault()}
-});
+  if(best)setFocus(best);
+  else{var i=els.indexOf(cur);setFocus(els[(i+(k==="ArrowDown"||k==="ArrowRight"?1:-1)+els.length)%els.length])}
+},true);
+document.addEventListener("click",function(e){
+  var t=e.target;
+  while(t&&t.tagName!=="BUTTON"&&t.tagName!=="INPUT")t=t.parentNode;
+  if(t)setFocus(t);
+},true);
 showLogin("");
 </script>
 </body>
