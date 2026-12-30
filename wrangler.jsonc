@@ -1,0 +1,10 @@
+{
+  "name": "iptv-player",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-30",
+  "workers_dev": true,
+  "kv_namespaces": [
+    { "binding": "PAIR", "id": "2bc0ec10a49947c982eeab92ac1a2071" },
+    { "binding": "KV", "id": "2bc0ec10a49947c982eeab92ac1a2071" }
+  ]
+}
