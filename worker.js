@@ -129,7 +129,9 @@ const HTML = `<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:#070d1f;color:#fff;font-family:Arial,Tahoma,sans-serif;min-height:100vh}
 button{font-family:inherit;cursor:pointer}
-:focus{outline:3px solid #22d3ee;outline-offset:2px}
+:focus{outline:4px solid #22d3ee;outline-offset:3px;box-shadow:0 0 0 6px rgba(34,211,238,.35),0 0 24px rgba(34,211,238,.8)}
+input:focus{background:#0b2a3a!important;border-color:#22d3ee!important;transform:scale(1.03)}
+button:focus{transform:scale(1.05)}
 .top{padding:16px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .logo{font-size:26px;font-weight:bold}
 .logo span{color:#22d3ee}
@@ -195,7 +197,7 @@ function showLogin(err){
   '<label>كلمة السر</label><input id="fPass" type="password" value="'+esc(saved.pass||"")+'">'+
   '<button class="connect" id="btnConnect">اتصال ▶</button><div class="err">'+esc(err||"")+'</div></div></div>';
   document.getElementById("btnConnect").onclick=connect;
-  var f=document.getElementById(saved.server?"btnConnect":"fServer");if(f)f.focus();
+  var f=document.getElementById("fServer");if(f)f.focus();
 }
 function connect(){
   S.server=document.getElementById("fServer").value.trim().replace(/\\/+$/,"");
@@ -386,6 +388,19 @@ document.addEventListener("keydown",function(e){
     if(document.getElementById("playerBox")){closePlayer();e.preventDefault()}
     else{var p=document.querySelector(".panel");if(p){p.remove();e.preventDefault()}}
     return;
+  }
+  var loginIds=["fServer","fUser","fPass","btnConnect"];
+  var curId=(document.activeElement||{}).id;
+  var li=loginIds.indexOf(curId);
+  if(li>=0){
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      var n=li+(e.key==="ArrowDown"?1:-1);
+      if(n>=0&&n<loginIds.length){document.getElementById(loginIds[n]).focus();e.preventDefault()}
+      return;
+    }
+    if(e.key==="Enter"&&curId!=="btnConnect"){
+      document.getElementById(loginIds[li+1]).focus();e.preventDefault();return;
+    }
   }
   if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].indexOf(e.key)<0)return;
   var tag=(document.activeElement||{}).tagName;
