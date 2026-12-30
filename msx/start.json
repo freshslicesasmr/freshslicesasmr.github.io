@@ -1,1 +1,1 @@
-{"name":"My TV Apps","parameter":"menu:{PREFIX}{SERVER}/msx/menu.json","version":"2.0.0"}
+{"name":"IPTV Player","version":"1.0.0","parameter":"menu:https://iptv-player.freshslicesasmr.workers.dev/msx/menu.json?code=123456"}
