@@ -106,12 +106,291 @@ function json(obj, status) {
   });
 }
 
+
+// ---------- Native MSX (Media Station X) endpoints ----------
+// start.json -> menu:{URL}; menu items carry data:{URL to content root};
+// content roots are templated (type:list, template layout, items with
+// content:/video: actions). Search uses the MSX Input Plugin (0.1.123+).
+// Credentials travel in ?d= as base64url JSON {s,u,p} created on /pair.
+// NOTE: base64 is encoding, not encryption — the personal link is secret.
+
+function b64urlDecode(s) {
+  s = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+function credsFrom(url) {
+  try {
+    const d = url.searchParams.get("d");
+    if (!d) return null;
+    const o = JSON.parse(b64urlDecode(d));
+    let server = String(o.s || "").trim().replace(/\/+$/, "");
+    if (server && !/^https?:\/\//i.test(server)) server = "http://" + server;
+    if (!validUrl(server) || !o.u || !o.p) return null;
+    return { server, user: String(o.u), pass: String(o.p), d };
+  } catch (e) { return null; }
+}
+async function xtream(c, action, extra) {
+  const target = new URL(c.server + "/player_api.php");
+  target.searchParams.set("username", c.user);
+  target.searchParams.set("password", c.pass);
+  if (action) target.searchParams.set("action", action);
+  if (extra) for (const k in extra) target.searchParams.set(k, extra[k]);
+  const r = await fetch(target.toString(), {
+    headers: { "User-Agent": "Mozilla/5.0 (SMART-TV) IPTVPlayer" },
+    redirect: "follow",
+  });
+  return r.json();
+}
+function msxJson(obj) {
+  return new Response(JSON.stringify(obj), {
+    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+function msxInfo(headline, text, action) {
+  return msxJson({
+    type: "list", headline, important: true, cache: false,
+    template: { type: "separate", layout: "0,0,12,2", icon: "msx-white-soft:info" },
+    items: [{ title: text, action: action || "info:" + text }],
+  });
+}
+const MSX_TYPES = {
+  live:   { label: "📺 قنوات مباشرة", icon: "live-tv", cat: "get_live_categories",   list: "get_live_streams" },
+  vod:    { label: "🎬 أفلام",        icon: "movie",   cat: "get_vod_categories",    list: "get_vod_streams" },
+  series: { label: "📚 مسلسلات",      icon: "video-library", cat: "get_series_categories", list: "get_series" },
+};
+function msxStreamUrl(c, type, it) {
+  const id = it.stream_id || it.series_id;
+  if (type === "live") return c.server + "/live/" + c.user + "/" + c.pass + "/" + id + ".m3u8";
+  if (type === "vod") return c.server + "/movie/" + c.user + "/" + c.pass + "/" + id + "." + (it.container_extension || "mp4");
+  return c.server + "/series/" + c.user + "/" + c.pass + "/" + id + "." + (it.container_extension || "mp4");
+}
+function msxItem(origin, c, type, it) {
+  const img = it.stream_icon || it.cover || "";
+  const item = { title: String(it.name || it.title || "") };
+  if (/^https?:\/\//i.test(img)) item.image = img;
+  if (type === "live") item.badge = "● مباشر";
+  else if (it.rating) item.badge = "⭐ " + it.rating;
+  if (type === "series") {
+    item.action = "content:" + origin + "/msx/episodes?d=" + encodeURIComponent(c.d) +
+      "&id=" + encodeURIComponent(it.series_id) + "&name=" + encodeURIComponent(item.title);
+  } else {
+    item.action = "video:" + origin + "/stream?url=" + encodeURIComponent(msxStreamUrl(c, type, it));
+  }
+  return item;
+}
+function msxGrid(headline, items) {
+  return msxJson({
+    type: "list", headline, important: true, cache: false, reuse: false,
+    template: { type: "separate", layout: "0,0,2,3", icon: "msx-white-soft:movie" },
+    items: items.length ? items : [{ title: "لا توجد عناصر", action: "info:لا توجد عناصر" }],
+  });
+}
+
+function handleMsxStart(url) {
+  const origin = url.origin;
+  const d = url.searchParams.get("d") || "";
+  return msxJson({
+    name: "IPTV Proxy Player",
+    version: "1.0.0",
+    parameter: "menu:" + origin + "/msx/menu.json" + (d ? "?d=" + encodeURIComponent(d) : ""),
+  });
+}
+function handleMsxMenu(url) {
+  const origin = url.origin;
+  const c = credsFrom(url);
+  if (!c) {
+    return msxJson({
+      name: "IPTV Proxy Player", version: "1.0.0", headline: "IPTV",
+      menu: [{
+        label: "ربط الاشتراك", icon: "link", focus: true,
+        data: {
+          type: "list", headline: "ربط الاشتراك", important: true,
+          template: { type: "separate", layout: "0,0,12,2", icon: "msx-white-soft:info" },
+          items: [{
+            title: "افتح " + origin + "/pair على تلفونك، حط بيانات Xtream، وخد لينك البدء الشخصي وحطه في MSX",
+            action: "info:افتح صفحة الربط على تلفونك",
+          }],
+        },
+      }],
+    });
+  }
+  const q = "?d=" + encodeURIComponent(c.d);
+  const menu = Object.keys(MSX_TYPES).map((t, i) => ({
+    label: MSX_TYPES[t].label,
+    icon: MSX_TYPES[t].icon,
+    focus: i === 0,
+    data: origin + "/msx/categories" + q + "&type=" + t,
+  }));
+  menu.push({
+    label: "🔍 بحث", icon: "search",
+    data: {
+      type: "list", headline: "بحث", important: true, cache: false,
+      template: { type: "separate", layout: "0,0,6,2", icon: "msx-white-soft:search" },
+      items: [{
+        title: "🔍 ابحث في القنوات والأفلام والمسلسلات",
+        action: "content:request:interaction:" + origin + "/msx/search" + q +
+          "&q={INPUT}|search:2|en|Search@https://msx.benzac.de/interaction/input.html",
+      }],
+    },
+  });
+  return msxJson({ name: "IPTV Proxy Player", version: "1.0.0", headline: "IPTV", menu });
+}
+async function handleMsxCategories(url) {
+  const c = credsFrom(url);
+  const type = MSX_TYPES[url.searchParams.get("type")] ? url.searchParams.get("type") : "live";
+  if (!c) return msxInfo("IPTV", "لا توجد بيانات اشتراك — اعمل الربط من صفحة /pair");
+  try {
+    const cats = await xtream(c, MSX_TYPES[type].cat);
+    const list = Array.isArray(cats) ? cats : [];
+    const base = url.origin + "/msx/items?d=" + encodeURIComponent(c.d) + "&type=" + type;
+    const items = [{ title: "الكل", action: "content:" + base }];
+    for (const cat of list) {
+      items.push({
+        title: String(cat.category_name || ""),
+        action: "content:" + base + "&cat=" + encodeURIComponent(cat.category_id),
+      });
+    }
+    return msxJson({
+      type: "list", headline: MSX_TYPES[type].label, important: true, cache: false, reuse: false,
+      template: { type: "separate", layout: "0,0,4,2", icon: "msx-white-soft:folder" },
+      items,
+    });
+  } catch (e) {
+    return msxInfo(MSX_TYPES[type].label, "تعذر الاتصال بالسيرفر: " + e.message);
+  }
+}
+async function handleMsxItems(url) {
+  const c = credsFrom(url);
+  const type = MSX_TYPES[url.searchParams.get("type")] ? url.searchParams.get("type") : "live";
+  const cat = url.searchParams.get("cat") || "";
+  if (!c) return msxInfo("IPTV", "لا توجد بيانات اشتراك — اعمل الربط من صفحة /pair");
+  try {
+    const all = await xtream(c, MSX_TYPES[type].list);
+    let list = Array.isArray(all) ? all : [];
+    if (cat) list = list.filter((it) => String(it.category_id) === String(cat));
+    const total = list.length;
+    list = list.slice(0, 1000);
+    return msxGrid(
+      MSX_TYPES[type].label + " (" + total + (total > list.length ? "، معروض أول " + list.length : "") + ")",
+      list.map((it) => msxItem(url.origin, c, type, it))
+    );
+  } catch (e) {
+    return msxInfo(MSX_TYPES[type].label, "تعذر الاتصال بالسيرفر: " + e.message);
+  }
+}
+async function handleMsxEpisodes(url) {
+  const c = credsFrom(url);
+  const id = url.searchParams.get("id") || "";
+  const name = url.searchParams.get("name") || "مسلسل";
+  if (!c || !id) return msxInfo(name, "بيانات ناقصة");
+  try {
+    const info = await xtream(c, "get_series_info", { series_id: id });
+    const eps = (info && info.episodes) || {};
+    const items = [];
+    for (const season of Object.keys(eps)) {
+      for (const ep of eps[season] || []) {
+        const raw = c.server + "/series/" + c.user + "/" + c.pass + "/" + ep.id + "." + (ep.container_extension || "mp4");
+        items.push({
+          title: "موسم " + season + " — " + (ep.title || ("حلقة " + ep.episode_num)),
+          action: "video:" + url.origin + "/stream?url=" + encodeURIComponent(raw),
+        });
+      }
+    }
+    return msxJson({
+      type: "list", headline: name, important: true, cache: false, reuse: false,
+      template: { type: "separate", layout: "0,0,6,1", icon: "msx-white-soft:play-arrow" },
+      items: items.length ? items : [{ title: "لا توجد حلقات", action: "info:لا توجد حلقات" }],
+    });
+  } catch (e) {
+    return msxInfo(name, "تعذر جلب الحلقات: " + e.message);
+  }
+}
+async function handleMsxSearch(url) {
+  const c = credsFrom(url);
+  const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+  if (!c) return msxInfo("بحث", "لا توجد بيانات اشتراك — اعمل الربط من صفحة /pair");
+  if (!q) return msxInfo("بحث", "اكتب كلمة البحث");
+  try {
+    const types = ["live", "vod", "series"];
+    const results = await Promise.all(types.map((t) =>
+      xtream(c, MSX_TYPES[t].list).catch(() => [])));
+    const items = [];
+    types.forEach((t, i) => {
+      const list = Array.isArray(results[i]) ? results[i] : [];
+      for (const it of list) {
+        if (String(it.name || "").toLowerCase().includes(q)) {
+          const item = msxItem(url.origin, c, t, it);
+          item.tag = MSX_TYPES[t].label;
+          items.push(item);
+          if (items.length >= 300) break;
+        }
+      }
+    });
+    return msxGrid("نتائج البحث (" + items.length + ")", items);
+  } catch (e) {
+    return msxInfo("بحث", "تعذر البحث: " + e.message);
+  }
+}
+
+const PAIR_HTML = `<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ربط IPTV بـ MSX</title>
+<style>
+body{background:#070d1f;color:#fff;font-family:Arial,Tahoma,sans-serif;margin:0;padding:24px}
+.card{max-width:560px;margin:auto;background:#0d1734;border:1px solid #22315f;border-radius:24px;padding:28px}
+h1{text-align:center}h1 span{color:#22d3ee}p{color:#94a3b8;line-height:1.8}
+label{display:block;margin:16px 0 6px;color:#cbd5e1}
+input{width:100%;box-sizing:border-box;padding:16px;font-size:18px;border-radius:14px;border:1px solid #2b3c73;background:#070d1f;color:#fff;direction:ltr;text-align:left}
+button{width:100%;margin-top:22px;background:#22d3ee;color:#04222b;border:0;border-radius:16px;padding:17px;font-size:20px;font-weight:bold}
+#out{display:none;margin-top:22px}#link{direction:ltr;text-align:left;word-break:break-all;background:#070d1f;border:1px solid #22d3ee;border-radius:14px;padding:16px;font-size:15px}
+.warn{color:#fbbf24}
+</style></head><body><div class="card">
+<h1>ربط <span>IPTV</span> بـ MSX</h1>
+<p>حط بيانات اشتراك Xtream بتاعتك، وهيطلع لك لينك بدء شخصي تحطه في MSX على التلفزيون
+(Settings ← Start Parameter ← Setup). بعدها القنوات والأفلام والمسلسلات هتظهر جوه MSX نفسه وتتحرك بالأسهم.</p>
+<label>رابط السيرفر</label><input id="s" placeholder="http://example.com:8080">
+<label>اسم المستخدم</label><input id="u">
+<label>كلمة السر</label><input id="p" type="password">
+<button id="go">اعمل لينك البدء</button>
+<div id="out"><p>لينك البدء الشخصي بتاعك:</p><div id="link"></div>
+<button id="copy">نسخ اللينك</button>
+<p class="warn">⚠️ اللينك ده فيه بيانات اشتراكك مشفرة ترميز بس مش حماية، فمتشاركهوش مع حد.</p></div>
+</div><script>
+function b64url(str){return btoa(unescape(encodeURIComponent(str))).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"")}
+document.getElementById("go").onclick=function(){
+  var s=document.getElementById("s").value.trim(),u=document.getElementById("u").value.trim(),p=document.getElementById("p").value.trim();
+  if(!s||!u||!p){alert("املأ البيانات كلها");return}
+  var d=b64url(JSON.stringify({s:s,u:u,p:p}));
+  var link=location.origin+"/msx/start.json?d="+d;
+  document.getElementById("link").textContent=link;
+  document.getElementById("out").style.display="block";
+};
+document.getElementById("copy").onclick=function(){
+  var t=document.getElementById("link").textContent;
+  if(navigator.clipboard)navigator.clipboard.writeText(t);
+};
+</script></body></html>`;
+
 export default {
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
     if (url.pathname === "/api") return handleApi(url);
     if (url.pathname === "/stream") return handleStream(url, request);
+    if (url.pathname === "/pair") return new Response(PAIR_HTML, {
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+    });
+    if (url.pathname === "/msx/start.json") return handleMsxStart(url);
+    if (url.pathname === "/msx/menu.json") return handleMsxMenu(url);
+    if (url.pathname === "/msx/categories") return handleMsxCategories(url);
+    if (url.pathname === "/msx/items") return handleMsxItems(url);
+    if (url.pathname === "/msx/episodes") return handleMsxEpisodes(url);
+    if (url.pathname === "/msx/search") return handleMsxSearch(url);
     return new Response(HTML, {
       headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
     });
