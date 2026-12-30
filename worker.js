@@ -122,15 +122,28 @@ function b64urlDecode(s) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new TextDecoder().decode(bytes);
 }
-function credsFrom(url) {
+function normCreds(o, q) {
+  if (!o) return null;
+  let server = String(o.s || o.server || o.url || "").trim().replace(/\/+$/, "");
+  const user = o.u || o.user || o.username, pass = o.p || o.pass || o.password;
+  if (server && !/^https?:\/\//i.test(server)) server = "http://" + server;
+  if (!validUrl(server) || !user || !pass) return null;
+  return { server, user: String(user), pass: String(pass), q };
+}
+async function credsFrom(url, env) {
   try {
+    const code = url.searchParams.get("code");
+    if (code) {
+      if (!env || !env.PAIR) return null;
+      for (const key of [code, "pair:" + code, "code:" + code]) {
+        const raw = await env.PAIR.get(key);
+        if (raw) { try { return normCreds(JSON.parse(raw), "?code=" + encodeURIComponent(code)); } catch(e){} }
+      }
+      return null;
+    }
     const d = url.searchParams.get("d");
     if (!d) return null;
-    const o = JSON.parse(b64urlDecode(d));
-    let server = String(o.s || "").trim().replace(/\/+$/, "");
-    if (server && !/^https?:\/\//i.test(server)) server = "http://" + server;
-    if (!validUrl(server) || !o.u || !o.p) return null;
-    return { server, user: String(o.u), pass: String(o.p), d };
+    return normCreds(JSON.parse(b64urlDecode(d)), "?d=" + encodeURIComponent(d));
   } catch (e) { return null; }
 }
 async function xtream(c, action, extra) {
@@ -175,7 +188,7 @@ function msxItem(origin, c, type, it) {
   if (type === "live") item.badge = "● مباشر";
   else if (it.rating) item.badge = "⭐ " + it.rating;
   if (type === "series") {
-    item.action = "content:" + origin + "/msx/episodes?d=" + encodeURIComponent(c.d) +
+    item.action = "content:" + origin + "/msx/episodes" + c.q +
       "&id=" + encodeURIComponent(it.series_id) + "&name=" + encodeURIComponent(item.title);
   } else {
     item.action = "video:" + origin + "/stream?url=" + encodeURIComponent(msxStreamUrl(c, type, it));
@@ -192,16 +205,17 @@ function msxGrid(headline, items) {
 
 function handleMsxStart(url) {
   const origin = url.origin;
-  const d = url.searchParams.get("d") || "";
+  const code = url.searchParams.get("code") || "", d = url.searchParams.get("d") || "";
+  const q = code ? "?code=" + encodeURIComponent(code) : (d ? "?d=" + encodeURIComponent(d) : "");
   return msxJson({
-    name: "IPTV Proxy Player",
+    name: "IPTV Player",
     version: "1.0.0",
-    parameter: "menu:" + origin + "/msx/menu.json" + (d ? "?d=" + encodeURIComponent(d) : ""),
+    parameter: "menu:" + origin + "/msx/menu.json" + q,
   });
 }
-function handleMsxMenu(url) {
+async function handleMsxMenu(url, env) {
   const origin = url.origin;
-  const c = credsFrom(url);
+  const c = await credsFrom(url, env);
   if (!c) {
     return msxJson({
       name: "IPTV Proxy Player", version: "1.0.0", headline: "IPTV",
@@ -218,12 +232,12 @@ function handleMsxMenu(url) {
       }],
     });
   }
-  const q = "?d=" + encodeURIComponent(c.d);
+  const q = c.q;
   const menu = Object.keys(MSX_TYPES).map((t, i) => ({
     label: MSX_TYPES[t].label,
     icon: MSX_TYPES[t].icon,
     focus: i === 0,
-    data: origin + "/msx/categories" + q + "&type=" + t,
+    data: origin + "/msx/" + t + ".json" + q,
   }));
   menu.push({
     label: "🔍 بحث", icon: "search",
@@ -239,14 +253,14 @@ function handleMsxMenu(url) {
   });
   return msxJson({ name: "IPTV Proxy Player", version: "1.0.0", headline: "IPTV", menu });
 }
-async function handleMsxCategories(url) {
-  const c = credsFrom(url);
+async function handleMsxCategories(url, env) {
+  const c = await credsFrom(url, env);
   const type = MSX_TYPES[url.searchParams.get("type")] ? url.searchParams.get("type") : "live";
   if (!c) return msxInfo("IPTV", "لا توجد بيانات اشتراك — اعمل الربط من صفحة /pair");
   try {
     const cats = await xtream(c, MSX_TYPES[type].cat);
     const list = Array.isArray(cats) ? cats : [];
-    const base = url.origin + "/msx/items?d=" + encodeURIComponent(c.d) + "&type=" + type;
+    const base = url.origin + "/msx/items" + c.q + "&type=" + type;
     const items = [{ title: "الكل", action: "content:" + base }];
     for (const cat of list) {
       items.push({
@@ -263,8 +277,8 @@ async function handleMsxCategories(url) {
     return msxInfo(MSX_TYPES[type].label, "تعذر الاتصال بالسيرفر: " + e.message);
   }
 }
-async function handleMsxItems(url) {
-  const c = credsFrom(url);
+async function handleMsxItems(url, env) {
+  const c = await credsFrom(url, env);
   const type = MSX_TYPES[url.searchParams.get("type")] ? url.searchParams.get("type") : "live";
   const cat = url.searchParams.get("cat") || "";
   if (!c) return msxInfo("IPTV", "لا توجد بيانات اشتراك — اعمل الربط من صفحة /pair");
@@ -282,8 +296,8 @@ async function handleMsxItems(url) {
     return msxInfo(MSX_TYPES[type].label, "تعذر الاتصال بالسيرفر: " + e.message);
   }
 }
-async function handleMsxEpisodes(url) {
-  const c = credsFrom(url);
+async function handleMsxEpisodes(url, env) {
+  const c = await credsFrom(url, env);
   const id = url.searchParams.get("id") || "";
   const name = url.searchParams.get("name") || "مسلسل";
   if (!c || !id) return msxInfo(name, "بيانات ناقصة");
@@ -309,8 +323,8 @@ async function handleMsxEpisodes(url) {
     return msxInfo(name, "تعذر جلب الحلقات: " + e.message);
   }
 }
-async function handleMsxSearch(url) {
-  const c = credsFrom(url);
+async function handleMsxSearch(url, env) {
+  const c = await credsFrom(url, env);
   const q = (url.searchParams.get("q") || "").trim().toLowerCase();
   if (!c) return msxInfo("بحث", "لا توجد بيانات اشتراك — اعمل الربط من صفحة /pair");
   if (!q) return msxInfo("بحث", "اكتب كلمة البحث");
@@ -356,19 +370,22 @@ button{width:100%;margin-top:22px;background:#22d3ee;color:#04222b;border:0;bord
 <label>رابط السيرفر</label><input id="s" placeholder="http://example.com:8080">
 <label>اسم المستخدم</label><input id="u">
 <label>كلمة السر</label><input id="p" type="password">
-<button id="go">اعمل لينك البدء</button>
+<label>كود الربط (6 أرقام)</label><input id="code" inputmode="numeric" maxlength="6" placeholder="123456">
+<button id="go">حفظ وربط</button>
 <div id="out"><p>لينك البدء الشخصي بتاعك:</p><div id="link"></div>
 <button id="copy">نسخ اللينك</button>
 <p class="warn">⚠️ اللينك ده فيه بيانات اشتراكك مشفرة ترميز بس مش حماية، فمتشاركهوش مع حد.</p></div>
 </div><script>
 function b64url(str){return btoa(unescape(encodeURIComponent(str))).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"")}
 document.getElementById("go").onclick=function(){
-  var s=document.getElementById("s").value.trim(),u=document.getElementById("u").value.trim(),p=document.getElementById("p").value.trim();
-  if(!s||!u||!p){alert("املأ البيانات كلها");return}
-  var d=b64url(JSON.stringify({s:s,u:u,p:p}));
-  var link=location.origin+"/msx/start.json?d="+d;
-  document.getElementById("link").textContent=link;
-  document.getElementById("out").style.display="block";
+  var s=document.getElementById("s").value.trim(),u=document.getElementById("u").value.trim(),p=document.getElementById("p").value.trim(),code=document.getElementById("code").value.trim();
+  if(!s||!u||!p||!/^\d{6}$/.test(code)){alert("املأ البيانات وكود من 6 أرقام");return}
+  fetch("/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({server:s,username:u,password:p,code:code})})
+  .then(function(r){return r.json()}).then(function(d){
+    if(!d.ok){alert(d.error||"فشل الربط");return}
+    document.getElementById("link").textContent="تم الربط بنجاح ✓ افتح على التلفزيون: "+location.origin+"/msx/start.json?code="+code;
+    document.getElementById("out").style.display="block";
+  }).catch(function(){alert("تعذر الاتصال")});
 };
 document.getElementById("copy").onclick=function(){
   var t=document.getElementById("link").textContent;
@@ -377,20 +394,32 @@ document.getElementById("copy").onclick=function(){
 </script></body></html>`;
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
     if (url.pathname === "/api") return handleApi(url);
     if (url.pathname === "/stream") return handleStream(url, request);
+    if (url.pathname === "/pair" && request.method === "POST") {
+      if (!env || !env.PAIR) return json({ ok: false, error: "KV not configured" }, 500);
+      let b; try { b = await request.json(); } catch(e) { return json({ ok:false, error:"bad json" },400); }
+      const code = String(b.code || "");
+      if (!/^\d{6}$/.test(code) || !b.server || !b.username || !b.password)
+        return json({ ok:false, error:"بيانات ناقصة أو كود غير صحيح" },400);
+      await env.PAIR.put(code, JSON.stringify({ server:String(b.server), username:String(b.username), password:String(b.password) }));
+      return json({ ok:true });
+    }
     if (url.pathname === "/pair") return new Response(PAIR_HTML, {
       headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
     });
     if (url.pathname === "/msx/start.json") return handleMsxStart(url);
-    if (url.pathname === "/msx/menu.json") return handleMsxMenu(url);
-    if (url.pathname === "/msx/categories") return handleMsxCategories(url);
-    if (url.pathname === "/msx/items") return handleMsxItems(url);
-    if (url.pathname === "/msx/episodes") return handleMsxEpisodes(url);
-    if (url.pathname === "/msx/search") return handleMsxSearch(url);
+    if (url.pathname === "/msx/menu.json") return handleMsxMenu(url, env);
+    if (url.pathname === "/msx/categories") return handleMsxCategories(url, env);
+    if (url.pathname === "/msx/items") return handleMsxItems(url, env);
+    if (url.pathname === "/msx/episodes") return handleMsxEpisodes(url, env);
+    if (url.pathname === "/msx/search" || url.pathname === "/msx/search.json") return handleMsxSearch(url, env);
+    const typeMatch = url.pathname.match(/^\/msx\/(live|vod|series)\.json$/);
+    if (typeMatch) { url.searchParams.set("type", typeMatch[1]); return handleMsxCategories(url, env); }
+    if (url.pathname === "/msx/pair.json") return msxInfo("Pairing", "افتح " + url.origin + "/pair على تلفونك واربط بياناتك بكود من 6 أرقام");
     return new Response(HTML, {
       headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
     });
